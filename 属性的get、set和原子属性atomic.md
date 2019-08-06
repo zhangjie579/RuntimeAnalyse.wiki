@@ -1,5 +1,6 @@
 ### get 属性value
 ```objc
+/// 原子属性获取value的时候有加锁
 id objc_getProperty(id self, SEL _cmd, ptrdiff_t offset, BOOL atomic) {
     // 1.偏移量为0, 返回self的isa
     if (offset == 0) {
@@ -57,8 +58,8 @@ void objc_setProperty_atomic_copy(id self, SEL _cmd, id newValue, ptrdiff_t offs
 ```objc
 /// set方法
 /// offset: 属性的偏移量
-/// atomic: 是否为原子属性
-/// copy、mutableCopy: 是否是copy、mutableCopy(浅拷贝与深拷贝)
+/// atomic: 是否为原子属性, 原子属性: 获取old、设置new的时候会加锁, new retain的时候没加锁, old release的时候也没加锁
+/// copy、mutableCopy: 是否是copy、mutableCopy(浅拷贝与深拷贝), 分别会调用newValue的copyWithZone、mutableCopyWithZone来获取newValue
 static inline void reallySetProperty(id self, SEL _cmd, id newValue, ptrdiff_t offset,
                                      bool atomic, bool copy, bool mutableCopy) {
     // 1.偏移量为0
@@ -125,6 +126,3 @@ void objc_copyStruct(void *dest, const void *src, ptrdiff_t size, BOOL atomic, B
     }
 }
 ```
-
-
-
