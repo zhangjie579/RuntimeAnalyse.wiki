@@ -290,11 +290,15 @@ static void SideTableInit() {
      * __objc_selrefs
      * __objc_protolist
 
- selector注册到哈希表
- protocol注册到哈希表
+ __objc_classlist注册到哈希表
+ __objc_selrefs注册到哈希表
+ __objc_protolist注册到哈希表
+    * 作用: 为了运行时注册protocol(objc_registerProtocol), 获取protocol list, 根据name -> protocol, ...
 
  __objc_nlclslist 实现load方法的class
-     * 初始化class, 进行rw，ro等操作
+     * 初始化class(realizeClass), 进行rw，ro等操作
+
+ unattached的category添加到哈希表, 到时候添加到对应class
  */
 void  _read_images(header_info **hList, uint32_t hCount, int totalClasses, int unoptimizedTotalClasses)
 {
