@@ -1,7 +1,24 @@
+### 关于class的初始化时机
+* 非懒加载的class(`__objc_nlclslist`这个段), 即实现了load方法的class - 加载镜像的时候初始化
+* 非懒加载的category(`__objc_nlcatlist`), `prepare_load_methods`的时候调用
+* 其他 - 第一次调用class的方法时初始化
+
+![realizeClass方法调用者](https://github.com/zhangjie579/RuntimeAnalyse/blob/master/img/realizeClass_callers.png)
+
 ### realizeClass
 
 ```objc
-/// 初始化class
+/*
+ 1. 递归 realizeClass supercls
+ 2. 递归 realizeClass metacls
+ 3. realizeClass 自己
+     * 初始化isa
+     * instanceSize
+     * c++构造、析构函数
+     * 有super clas添加到子类列表; 否则添加到root class
+     * ro中的method、属性、协议合并到rw
+     * 合并category到class
+ */
 static Class realizeClass(Class cls) {
     runtimeLock.assertLocked();
 
@@ -15,7 +32,7 @@ static Class realizeClass(Class cls) {
     if (!cls) return nil;
     if (cls->isRealized()) return cls;
 
-    // 2.rw、ro的初始化
+    // 2.通过ro初始化rw
     ro = (const class_ro_t *)cls->data();
     if (ro->flags & RO_FUTURE) {
         // This was a future class. rw data is already allocated.
@@ -44,6 +61,21 @@ static Class realizeClass(Class cls) {
 
     // 5.设置instanceSize, 如果它不存在
     cls->setInstanceSize(ro->instanceSize);
+
+    // Copy some flags from ro to rw 从ro中拷贝一些flags到rw
+    if (ro->flags & RO_HAS_CXX_STRUCTORS) {
+        cls->setHasCxxDtor();
+        if (! (ro->flags & RO_HAS_CXX_DTOR_ONLY)) {
+            cls->setHasCxxCtor();
+        }
+    }
+
+    // Connect this class to its superclass's subclass lists (添加class到superclass的子类列表)
+    if (supercls) {
+        addSubclass(supercls, cls);
+    } else { // 没有super cls是根类
+        addRootClass(cls);
+    }
 
     // 6.合并分类
     methodizeClass(cls);
