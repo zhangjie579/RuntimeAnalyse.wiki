@@ -18,6 +18,10 @@
      * 有super clas添加到子类列表; 否则添加到root class
      * ro中的method、属性、协议合并到rw
      * 合并category到class
+
+作用:
+ * 将属性都合并到了rw中
+ * 确定了方法列表的顺序
  */
 static Class realizeClass(Class cls) {
     runtimeLock.assertLocked();
