@@ -59,6 +59,8 @@ void -[Test1 setW2:](void * self, void * _cmd, void * arg2) {
 
 ```
 
+![](https://github.com/zhangjie579/RuntimeAnalyse/blob/master/img/test1_method_list.png)
+
 ## 源码
 
 ```objc
