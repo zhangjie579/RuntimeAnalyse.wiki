@@ -34,6 +34,29 @@ void *objc_destructInstance(id obj) {
 }
 ```
 
+### c++析构函数
+1. 定义了iOS对象型的属性, 编译器就会自动生成c++析构函数
+2. 作用: 清空对象型属性, 可以通过hopper反汇编查看
+3. 通过`object_cxxDestructFromClass`查看: 是直接通过函数指针调用, 没有走objc_msgSend
+
+```objc
+static void object_cxxDestructFromClass(id obj, Class cls) {
+    void (*dtor)(id);
+
+    // 从当前class开始，直到根类
+    for ( ; cls; cls = cls->superclass) {
+        if (!cls->hasCxxDtor()) return;
+        // SEL_cxx_destruct就是 .cxx_destruct的selector
+        // 默认为_objc_msgForward_impcache
+        dtor = (void(*)(id))lookupMethodInClassAndLoadCache(cls, SEL_cxx_destruct);
+        if (dtor != (void(*)(id))_objc_msgForward_impcache) {
+            // 找到函数指针执行
+            (*dtor)(obj);
+        }
+    }
+}
+```
+
 ### 清空弱引用表
 ```objc
 /// 清空weak引用表
@@ -68,6 +91,51 @@ void objc_object::sidetable_clearDeallocating() {
         // 移除it
         table.refcnts.erase(it);
     }
+}
+
+void weak_clear_no_lock(weak_table_t *weak_table, id referent_id) {
+    // 1.objc_object需要清除weak属性表的对象
+    objc_object *referent = (objc_object *)referent_id;
+    
+    // 2.找到对象的弱引用属性表
+    weak_entry_t *entry = weak_entry_for_referent(weak_table, referent);
+    if (entry == nil) {
+        /// XXX shouldn't happen, but does with mismatched CF/objc
+        //printf("XXX no entry for clear deallocating %p\n", referent);
+        return;
+    }
+
+    // 3.获取weak引用数据
+    weak_referrer_t *referrers;
+    size_t count;
+    
+    // 4.out_of_line是用哈希表的方式存储, 在referrers中
+    if (entry->out_of_line()) {
+        referrers = entry->referrers;
+        count = TABLE_SIZE(entry);
+    }
+    // 4.2.用线性存储, 在inline_referrers
+    else {
+        referrers = entry->inline_referrers;
+        count = WEAK_INLINE_COUNT;
+    }
+    
+    // 5.遍历weak引用，设置为nil
+    for (size_t i = 0; i < count; ++i) {
+        objc_object **referrer = referrers[i];
+        if (referrer) {
+            // 找到 == referent_id的地址的
+            if (*referrer == referent) {
+                *referrer = nil;
+            }
+            else if (*referrer) {
+                objc_weak_error();
+            }
+        }
+    }
+    
+    // 3.移除weak引用数据
+    weak_entry_remove(weak_table, entry);
 }
 ```
 ### 移除管理类型
