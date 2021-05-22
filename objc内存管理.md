@@ -289,3 +289,61 @@ size_t objc_object::sidetable_subExtraRC_nolock(size_t delta_rc) {
 }
 
 ```
+
+## retainCount
+
+```objc
+inline uintptr_t objc_object::rootRetainCount() {
+    // 1.isTaggedPointer
+    if (isTaggedPointer()) return (uintptr_t)this;
+
+    sidetable_lock();
+    isa_t bits = LoadExclusive(&isa.bits);
+    ClearExclusive(&isa.bits);
+    // 2.isa优化的情况
+    if (bits.nonpointer) {
+        // 为 1 + count
+        uintptr_t rc = 1 + bits.extra_rc;
+        if (bits.has_sidetable_rc) {
+            rc += sidetable_getExtraRC_nolock();
+        }
+        sidetable_unlock();
+        return rc;
+    }
+
+    sidetable_unlock();
+    // 3.table情况
+    return sidetable_retainCount();
+}
+
+size_t objc_object::sidetable_getExtraRC_nolock() {
+    assert(isa.nonpointer);
+    SideTable& table = SideTables()[this];
+    RefcountMap::iterator it = table.refcnts.find(this);
+    if (it == table.refcnts.end()) return 0; // 没有找到
+    else return it->second >> SIDE_TABLE_RC_SHIFT; // 右移2位, 添加的时候左移了2位
+}
+
+uintptr_t objc_object::sidetable_retainCount() {
+    // 1.table
+    SideTable& table = SideTables()[this];
+
+    // 2.默认为1
+    size_t refcnt_result = 1;
+    
+    table.lock();
+    // 3.找出
+    RefcountMap::iterator it = table.refcnts.find(this);
+    if (it != table.refcnts.end()) {
+        // this is valid for SIDE_TABLE_RC_PINNED too
+        // 1 +
+        refcnt_result += it->second >> SIDE_TABLE_RC_SHIFT;
+    }
+    table.unlock();
+    return refcnt_result;
+}
+
+```
+
+
+
