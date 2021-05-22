@@ -116,4 +116,176 @@ bool objc_object::sidetable_addExtraRC_nolock(size_t delta_rc) {
 ```
 
 ## release
+1. 正在deallocating, 再次release❓
+    * overrelease_error
+2. 当引用计数减完了 -> 执行dealloc
 
+```objc
+- (oneway void)release {
+    ((id)self)->rootRelease();
+}
+
+bool objc_object::rootRelease() {
+    return rootRelease(true, false);
+}
+
+ALWAYS_INLINE bool objc_object::rootRelease(bool performDealloc, bool handleUnderflow) {
+    // 1.是tagged pointer直接返回；简单的基本数据，比如1，@"a", @"1"
+    if (isTaggedPointer()) return false;
+
+    bool sideTableLocked = false;
+
+    isa_t oldisa;
+    isa_t newisa;
+
+    // 2.isa的操作
+ retry:
+    do {
+        oldisa = LoadExclusive(&isa.bits);
+        newisa = oldisa;
+        // 2.1.引用表属性 - 1
+        if (slowpath(!newisa.nonpointer)) {
+            ClearExclusive(&isa.bits);
+            if (sideTableLocked) sidetable_unlock();
+            return sidetable_release(performDealloc);
+        }
+        // 越界标记 don't check newisa.fast_rr; we already called any RR overrides
+        uintptr_t carry;
+        // 2.2.extra_rc -- isa管理的引用计数 - 1的属性 👻
+        newisa.bits = subc(newisa.bits, RC_ONE, 0, &carry);
+        if (slowpath(carry)) { // 2.3.越界了
+            // don't ClearExclusive()
+            goto underflow;
+        }
+    } while (slowpath(!StoreReleaseExclusive(&isa.bits,
+                                             oldisa.bits, newisa.bits)));
+
+    if (slowpath(sideTableLocked)) sidetable_unlock();
+    return false;
+
+    // 3.越界逻辑
+ underflow:
+    // newisa.extra_rc-- underflowed: borrow from side table or deallocate
+
+    // 3.1.先将isa还原, 因为 newisa.extra_rc-- underflowed
+    newisa = oldisa;
+
+    // 3.2.是否有side table
+    if (slowpath(newisa.has_sidetable_rc)) {
+        // 3.2.1.不处理underflowed, 主动调一次处理underflowed
+        if (!handleUnderflow) {
+            ClearExclusive(&isa.bits);
+            // 调用的是本方法
+            return rootRelease_underflow(performDealloc);
+        }
+
+        // Transfer retain count from side table to inline storage. (将retain count从side table移入inline storage)
+
+        if (!sideTableLocked) {
+            ClearExclusive(&isa.bits);
+            sidetable_lock();
+            sideTableLocked = true;
+            // Need to start over to avoid a race against
+            // the nonpointer -> raw pointer transition.
+            goto retry;
+        }
+
+        // 3.2.2.Try to remove some retain counts from the side table.(尝试从side table 移除)
+        size_t borrowed = sidetable_subExtraRC_nolock(RC_HALF);
+
+        // To avoid races, has_sidetable_rc must remain set
+        // even if the side table count is now zero.
+
+        if (borrowed > 0) { // 正常从side table减
+            // Side table retain count decreased.
+            // Try to add them to the inline count.
+            // 3.2.3.isa中剩下 1000 0000
+            newisa.extra_rc = borrowed - 1;  // redo the original decrement too
+            bool stored = StoreReleaseExclusive(&isa.bits,
+                                                oldisa.bits, newisa.bits);
+            if (!stored) { // 更新isa失败 - 手动更新isa
+                // Inline update failed.
+                // Try it again right now. This prevents livelock on LL/SC
+                // architectures where the side table access itself may have
+                // dropped the reservation.
+                isa_t oldisa2 = LoadExclusive(&isa.bits);
+                isa_t newisa2 = oldisa2;
+                if (newisa2.nonpointer) {
+                    uintptr_t overflow;
+                    newisa2.bits =
+                        addc(newisa2.bits, RC_ONE * (borrowed-1), 0, &overflow);
+                    if (!overflow) {
+                        stored = StoreReleaseExclusive(&isa.bits, oldisa2.bits,
+                                                       newisa2.bits);
+                    }
+                }
+            }
+
+            if (!stored) { // 还是失败了, 加到side table去
+                // Inline update failed.
+                // Put the retains back in the side table.
+                sidetable_addExtraRC_nolock(borrowed);
+                goto retry;
+            }
+
+            // Decrement successful after borrowing from side table.
+            // This decrement cannot be the deallocating decrement - the side
+            // table lock and has_sidetable_rc bit ensure that if everyone
+            // else tried to -release while we worked, the last one would block.
+            sidetable_unlock();
+            return false;
+        }
+        else {
+            // Side table is empty after all. Fall-through to the dealloc path. (Side table空了)
+        }
+    }
+
+    // 3.3.Really deallocate. (因为isa减完了, 又没有side table, 说明retain count = 0), 先判断释放正在deallocating
+
+    if (slowpath(newisa.deallocating)) {
+        ClearExclusive(&isa.bits);
+        if (sideTableLocked) sidetable_unlock();
+        return overrelease_error();
+        // does not actually return
+    }
+    
+    // 3.4.标记位deallocating
+    newisa.deallocating = true;
+    if (!StoreExclusive(&isa.bits, oldisa.bits, newisa.bits)) goto retry;
+
+    if (slowpath(sideTableLocked)) sidetable_unlock();
+
+    __sync_synchronize();
+    // 3.5.执行dealloc方法
+    if (performDealloc) {
+        ((void(*)(objc_object *, SEL))objc_msgSend)(this, SEL_dealloc);
+    }
+    return true;
+}
+
+/// side table 引用计数 -
+size_t objc_object::sidetable_subExtraRC_nolock(size_t delta_rc) {
+    assert(isa.nonpointer);
+    SideTable& table = SideTables()[this];
+
+    RefcountMap::iterator it = table.refcnts.find(this);
+    
+    // 1.没了
+    if (it == table.refcnts.end()  ||  it->second == 0) {
+        // Side table retain count is zero. Can't borrow.
+        return 0;
+    }
+    size_t oldRefcnt = it->second;
+
+    // isa-side bits should not be set here
+    assert((oldRefcnt & SIDE_TABLE_DEALLOCATING) == 0);
+    assert((oldRefcnt & SIDE_TABLE_WEAKLY_REFERENCED) == 0);
+
+    // 2.因为 + 的时候, << SIDE_TABLE_RC_SHIFT, 所以 - 的时候也要
+    size_t newRefcnt = oldRefcnt - (delta_rc << SIDE_TABLE_RC_SHIFT);
+    assert(oldRefcnt > newRefcnt);  // shouldn't underflow
+    it->second = newRefcnt; // 更新reference count
+    return delta_rc;
+}
+
+```
