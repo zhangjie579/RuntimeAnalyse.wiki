@@ -1,11 +1,13 @@
 ## retain
-1. 正在deallocating再次retain是没用的, 不会执行retain
-2. 优化isa的存储策略, 比如: x86的情况下
-     * isa最后8位用于存储, 引用计数 - 1, 可以看出最多存 1 << 9 - 1 = 256 - 1
-     * 每次先存到isa(值 + 1), 如果溢出的话, 拿出一半(128), 存到side table, 剩下的一半保存到isa
+1. taggedPointer是不会执行retain、release, 相当于常量, 是线程安全的
+2. 正在deallocating再次retain是没用的, 不会执行retain
+3. 优化isa的存储策略, 比如: x86的情况下
+    * isa最后8位用于存储, 引用计数 - 1, 可以看出最多存 1 << 9 - 1 = 256 - 1
+    * 每次先存到isa(值 + 1), 如果溢出的话, 拿出一半(128), 存到side table, 剩下的一半保存到isa⚠️
         * retain count = isa + side table + 1
-3. side table 存的值: delta_rc << 2(相当于 * 4 )
-4. taggedPointer是不会执行retain、release, 相当于常量, 是线程安全的
+        * 因为isa还剩下一半空位可以继续存，下次retain还是继续isa；然后满了又把一半丢到side table⚠️
+            * 好处：性能好，isa指针操作只需要 +/- 内存地址，而side table要查表
+4. side table 存的值: delta_rc << 2(相当于 * 4 )
 
 ```objc
 id objc_retain(id obj) {
