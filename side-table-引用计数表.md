@@ -69,6 +69,8 @@ class DisguisedPtr {
 ```
 
 #### StripedMap
+![强引用分析](https://github.com/zhangjie579/RuntimeAnalyse/blob/master/img/side_table/strong_retain.png)
+
 ```objc
 enum { CacheLineSize = 64 };
 
